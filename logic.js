@@ -99,8 +99,7 @@ function weekProgress(db, a, date) {
 /* شاخص‌ها در بازهٔ [from,to]. نرخ تکمیل = انجام‌شده از کل موارد. ثبت‌نشده جدا می‌ماند و «انجام نشد» ثبت نمی‌شود. */
 function stats(db, from, to, today, filter = {}) {
   const r = { done: 0, partial: 0, missed: 0, due: 0, unrecorded: 0, minutes: 0, byActivity: [], items: [] };
-  const acts = db.activities.filter(a => (!filter.areaId || a.areaId === filter.areaId) &&
-    (!filter.type || sched(a, today).type === filter.type));
+  const acts = db.activities.filter(a => !filter.areaId || a.areaId === filter.areaId);
   for (const a of acts) {
     let minutes = 0;
     const weeks = new Set();
@@ -109,13 +108,17 @@ function stats(db, from, to, today, filter = {}) {
     for (let d = first; d <= last; d = add(d, 1)) {
       if (!isLive(a, d)) continue;
       const s = sched(a, d);
-      if (s.type === 'weekly') { weeks.add(weekStart(d)); continue; }
+      if (filter.type && s.type !== filter.type) continue;
+      if (s.type === 'weekly') continue;
       if (!isScheduled(a, d)) continue;
       const st = getLog(db, a.id, d).status;
       if (st) { r[st]++; r.due++; } else { r.due++; r.unrecorded++; }
       r.items.push({ id: a.id, date: d, status: st || 'unrecorded' });
     }
+    /* همهٔ هفته‌های بازه، حتی اگر روز فعالی از آن‌ها داخل بازه نباشد (توقف یا پایان وسط هفته) تا جمع بخش‌ها با کل یکی بماند */
+    for (let ws = weekStart(first); ws <= last; ws = add(ws, 7)) weeks.add(ws);
     for (const ws of weeks) {
+      if (filter.type && sched(a, ws).type !== filter.type) continue;
       const w = weekProgress(db, a, ws);
       for (const it of w.items) if (it.date >= from && it.date <= to) { r[it.status]++; r.due++; r.items.push({ id: a.id, date: it.date, status: it.status }); }
       /* امروز: اگر هدف این هفته هنوز کامل نشده و امروز ثبتی ندارد، امروز هم یک مورد باز حساب می‌شود */
@@ -145,6 +148,30 @@ function stats(db, from, to, today, filter = {}) {
   return r;
 }
 
+/* زنجیرهٔ تداوم فعلی: روزهای برنامه‌ریزی‌شدهٔ پشت سر هم با «انجام شد»؛ برای فعالیت هفتگی، هفته‌هایی که هدفشان کامل شده.
+   امروز (یا هفتهٔ جاری) تا وقتی تمام نشده زنجیره را قطع نمی‌کند */
+function streak(db, a, today) {
+  let n = 0;
+  if (a.archivedOn || (a.end && a.end < today) || isPaused(a, today)) return { n, unit: 'day' };
+  if (sched(a, today).type === 'weekly') {
+    for (let ws = weekStart(today); add(ws, 6) >= a.start; ws = add(ws, -7)) {
+      let live = false;
+      for (let i = 0; i < 7; i++) if (isLive(a, add(ws, i))) live = true;
+      if (!live) continue;
+      if (sched(a, ws < a.start ? a.start : ws).type !== 'weekly') break;
+      const w = weekProgress(db, a, ws);
+      if (w.items.filter(x => x.status === 'done').length >= w.quota) n++; else if (ws !== weekStart(today)) break;
+    }
+    return { n, unit: 'week' };
+  }
+  for (let d = today; d >= a.start; d = add(d, -1)) {
+    if (!isScheduled(a, d)) continue;
+    if (sched(a, d).type === 'weekly') break;
+    if (getLog(db, a.id, d).status === 'done') n++; else if (d !== today) break;
+  }
+  return { n, unit: 'day' };
+}
+
 /* «کل کارهای یک روز»: فعالیت‌های برنامه‌ریزی‌شده و وظایف با مهلت همان روز.
    فعالیت «چند بار در هفته» روز ثابت ندارد: در روزهای گذشته فقط اگر ثبت شده باشد، و امروز اگر هدف هفته هنوز کامل نشده باشد */
 function dayWork(db, date, today, filter = {}) {
@@ -152,7 +179,7 @@ function dayWork(db, date, today, filter = {}) {
     if (filter.areaId && a.areaId !== filter.areaId) return false;
     if (!isScheduled(a, date)) return false;
     const type = sched(a, date).type;
-    if (filter.type && sched(a, today).type !== filter.type) return false;
+    if (filter.type && type !== filter.type) return false;
     if (type !== 'weekly' || getLog(db, a.id, date).status) return true;
     if (date !== today) return false;
     const w = weekProgress(db, a, date);
@@ -162,6 +189,23 @@ function dayWork(db, date, today, filter = {}) {
   const actsDone = activities.filter(a => getLog(db, a.id, date).status === 'done').length;
   const tasksDone = tasks.filter(t => t.doneAt).length;
   return { activities, tasks, actsDone, tasksDone, done: actsDone + tasksDone, total: activities.length + tasks.length };
+}
+
+/* ---------- خواب ----------
+   رکورد هر روز: ساعت خوابیدنِ شب قبل و ساعت بیدار شدنِ صبح همان روز */
+const mins = t => +t.slice(0, 2) * 60 + +t.slice(3);
+const clockText = m => pad(Math.floor(m / 60)) + ':' + pad(m % 60);
+const sleepMins = x => x && x.bed && x.wake ? (mins(x.wake) - mins(x.bed) + 1440) % 1440 || null : null;
+function setSleep(db, date, patch) {
+  const v = Object.assign({ bed: null, wake: null }, db.sleep[date], patch);
+  if (!v.bed && !v.wake) delete db.sleep[date]; else db.sleep[date] = v;
+}
+function sleepStats(db, from, to) {
+  const nights = Object.keys(db.sleep).filter(d => d >= from && d <= to).sort().map(d => Object.assign({ date: d, mins: sleepMins(db.sleep[d]) }, db.sleep[d]));
+  const avg = l => l.length ? Math.round(l.reduce((a, b) => a + b, 0) / l.length) : null;
+  /* ساعت خواب دو طرف نیمه‌شب است؛ میانگین را از ظهر به بعد می‌شماریم */
+  const bed = avg(nights.filter(n => n.bed).map(n => (mins(n.bed) + 720) % 1440)), wake = avg(nights.filter(n => n.wake).map(n => mins(n.wake)));
+  return { nights, avg: avg(nights.filter(n => n.mins).map(n => n.mins)), bed: bed == null ? null : clockText((bed + 720) % 1440), wake: wake == null ? null : clockText(wake) };
 }
 
 /* ---------- اهداف ---------- */
@@ -187,7 +231,7 @@ const isOverdue = (t, today, time) => !t.doneAt && (t.date < today || (t.date ==
 function empty() {
   const names = ['شغل و حرفه', 'آموزش و یادگیری', 'سلامتی و ورزش', 'امور مالی', 'روابط اجتماعی', 'تفریح و سرگرمی', 'پروژه‌های شخصی'];
   return { schemaVersion: SCHEMA, areas: names.map((name, i) => ({ id: 'area' + i, name, notes: '', archived: false })),
-    activities: [], logs: {}, goals: [], tasks: [], timer: null, settings: { theme: 'auto', lastBackupAt: null } };
+    activities: [], logs: {}, sleep: {}, goals: [], tasks: [], timer: null, settings: { theme: 'auto', lastBackupAt: null } };
 }
 const fail = m => { throw new Error(m); };
 const isId = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,60}$/.test(v);
@@ -205,11 +249,6 @@ function clean(d) {
   need(d && typeof d === 'object', 'داده');
   if (d.schemaVersion > SCHEMA) fail('این فایل با نسخهٔ جدیدتر برنامه ساخته شده است.');
   need(d.schemaVersion === SCHEMA, 'نسخهٔ داده');
-  const unique = (items, label) => {
-    const seen = new Set();
-    for (const item of items) { need(!seen.has(item.id), 'شناسهٔ تکراری در ' + label); seen.add(item.id); }
-    return seen;
-  };
   const out = {
     schemaVersion: SCHEMA,
     areas: list(d.areas, 'حوزه‌ها').map(a => ({ id: id(a.id, 'حوزه'), name: str(a.name, 'نام حوزه'), notes: str(a.notes || '', 'یادداشت'), archived: !!a.archived })),
@@ -222,16 +261,26 @@ function clean(d) {
       }))
     })),
     logs: {},
+    sleep: {},
     goals: list(d.goals, 'اهداف').map(g => ({ id: id(g.id, 'هدف'), parentId: optId(g.parentId), areaId: optId(g.areaId), name: str(g.name, 'نام هدف'),
       weight: g.weight == null ? null : num(g.weight, 0.01, 1000, 'وزن'), manual: num(g.manual, 0, 100, 'پیشرفت'), target: optDate(g.target), archived: !!g.archived })),
     tasks: list(d.tasks, 'وظایف').map(t => {
       need(PRIORITY.includes(t.priority), 'اولویت');
       need(/^([01]\d|2[0-3]):[0-5]\d$/.test(t.time), 'ساعت');
-      return { id: id(t.id, 'وظیفه'), title: str(t.title, 'عنوان'), priority: t.priority, date: date(t.date, 'مهلت'), time: t.time, areaId: optId(t.areaId), goalId: optId(t.goalId), doneAt: optDate(t.doneAt) };
+      return { id: id(t.id, 'وظیفه'), title: str(t.title, 'عنوان'), priority: t.priority, date: date(t.date, 'مهلت'), time: t.time, areaId: optId(t.areaId), goalId: optId(t.goalId), doneAt: optDate(t.doneAt),
+        once: !!t.once, minutes: t.minutes ? num(t.minutes, 0, 1440, 'زمان') : 0 };
     }),
     timer: null,
     settings: { theme: ['auto', 'light', 'dark'].includes(d.settings && d.settings.theme) ? d.settings.theme : 'auto', lastBackupAt: optDate(d.settings && d.settings.lastBackupAt) }
   };
+  /* پشتیبان‌های قبلی بخش خواب ندارند */
+  const sleep = d.sleep || {};
+  need(typeof sleep === 'object' && !Array.isArray(sleep), 'خواب');
+  const time = v => v == null || v === '' ? null : (need(typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v), 'ساعت خواب'), v);
+  for (const k of Object.keys(sleep)) {
+    need(isDate(k) && sleep[k], 'خواب');
+    out.sleep[k] = { bed: time(sleep[k].bed), wake: time(sleep[k].wake) };
+  }
   need(d.logs && typeof d.logs === 'object' && !Array.isArray(d.logs), 'سوابق');
   for (const k of Object.keys(d.logs)) {
     const [a, day] = k.split('|');
@@ -241,30 +290,28 @@ function clean(d) {
     out.logs[k] = { status: v.status, minutes: num(v.minutes, 0, 1e5, 'زمان') };
   }
   if (d.timer) out.timer = { actId: id(d.timer.actId, 'تایمر'), startedAt: num(d.timer.startedAt, 0, 1e14, 'تایمر') };
+  const unique = (items, label) => { const ids = items.map(x => x.id); need(new Set(ids).size === ids.length, 'شناسهٔ تکراری در ' + label); return new Set(ids); };
   const areaIds = unique(out.areas, 'حوزه‌ها');
   const activityIds = unique(out.activities, 'فعالیت‌ها');
   const goalIds = unique(out.goals, 'اهداف');
-  const taskIds = unique(out.tasks, 'وظایف');
+  unique(out.tasks, 'وظایف');
   for (const a of out.activities) {
-    need(!a.areaId || areaIds.has(a.areaId), 'حوزهٔ فعالیت پیدا نشد');
-    for (const p of a.pauses) need(!p.to || p.to >= p.from, 'بازهٔ توقف نامعتبر است');
-    for (let i = 1; i < a.schedules.length; i++) need(a.schedules[i].from > a.schedules[i-1].from, 'ترتیب برنامهٔ فعالیت نامعتبر است');
+    need(!a.areaId || areaIds.has(a.areaId), 'حوزهٔ فعالیت');
+    for (let i = 1; i < a.schedules.length; i++) need(a.schedules[i - 1].from < a.schedules[i].from, 'ترتیب برنامهٔ فعالیت');
+    for (const p of a.pauses) need(!p.to || p.to >= p.from, 'بازهٔ توقف');
   }
   for (const g of out.goals) {
-    need(!g.areaId || areaIds.has(g.areaId), 'حوزهٔ هدف پیدا نشد');
-    need(!g.parentId || goalIds.has(g.parentId), 'هدف والد پیدا نشد');
-    need(g.parentId !== g.id, 'هدف نمی‌تواند والد خودش باشد');
-  }
-  for (const t of out.tasks) {
-    need(!t.areaId || areaIds.has(t.areaId), 'حوزهٔ وظیفه پیدا نشد');
-    need(!t.goalId || goalIds.has(t.goalId), 'هدف مرتبط با وظیفه پیدا نشد');
-  }
-  for (const k of Object.keys(out.logs)) need(activityIds.has(k.split('|')[0]), 'فعالیت یکی از سوابق پیدا نشد');
-  if (out.timer) need(activityIds.has(out.timer.actId), 'فعالیت تایمر پیدا نشد');
-  for (const g of out.goals) { // حلقه در درخت اهداف مجاز نیست
+    need(!g.areaId || areaIds.has(g.areaId), 'حوزهٔ هدف');
+    need(!g.parentId || goalIds.has(g.parentId), 'هدف والد');
     const seen = new Set();
     for (let x = g; x; x = out.goals.find(y => y.id === x.parentId)) { need(!seen.has(x.id), 'حلقه در اهداف'); seen.add(x.id); }
   }
+  for (const t of out.tasks) {
+    need(!t.areaId || areaIds.has(t.areaId), 'حوزهٔ وظیفه');
+    need(!t.goalId || goalIds.has(t.goalId), 'هدف وظیفه');
+  }
+  for (const k of Object.keys(out.logs)) need(activityIds.has(k.split('|')[0]), 'فعالیتِ سابقه');
+  if (out.timer) need(activityIds.has(out.timer.actId), 'فعالیتِ تایمر');
   return out;
 }
 const makeBackup = (db, now = new Date()) => JSON.stringify({ app: 'MY LIFE', schemaVersion: SCHEMA, exportedAt: now.toISOString(), data: db }, null, 1);
@@ -276,6 +323,6 @@ function readBackup(text) {
 }
 
 const L = { SCHEMA, add, diff, localISO, dow, weekStart, jal, fromJal, monthStart, nextMonth, prevMonth, sched, isLive, isPaused, isScheduled,
-  changeSchedule, dayWork, setStart, toNumber, getLog, setLog, weekProgress, stats, children, progress, percent, subtree, isOverdue, empty, clean, makeBackup, readBackup };
+  changeSchedule, dayWork, streak, sleepMins, setSleep, sleepStats, setStart, toNumber, getLog, setLog, weekProgress, stats, children, progress, percent, subtree, isOverdue, empty, clean, makeBackup, readBackup };
 if (typeof module !== 'undefined') module.exports = L; else root.L = L;
 })(this);
