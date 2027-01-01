@@ -1,6 +1,6 @@
 /* MY LIFE: رابط کاربری */
 'use strict';
-const APP_VERSION = 17; // همراه VERSION در sw.js بالا برود
+const APP_VERSION = 18; // همراه VERSION در sw.js بالا برود
 const $ = s => document.querySelector(s);
 const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fa = v => String(v).replace(/\d/g, d => '۰۱۲۳۴۵۶۷۸۹'[d]);
@@ -383,6 +383,37 @@ function sleepReport(from, to, d) {
 <small>${fa(z.nights.length)} شب ثبت شده${diff ? ` · نسبت به دورهٔ قبل: ${diff}` : ''}</small>
 ${long.slice(-14).reverse().map(n => `<button class="plain block night" data-act="sleep" data-date="${n.date}"><span class="between"><span>${DAYS[L.dow(n.date)]} ${dLabel(n.date)}</span><b>${hm(n.mins)}</b></span><small>از ${fa(n.bed)} تا ${fa(n.wake)}</small>${bar(n.mins * 100 / top)}</button>`).join('')}${long.length > 14 ? '<small>۱۴ شب آخر نشان داده شده است.</small>' : ''}</div>`;
 }
+
+function performanceCard(from, to, d) {
+  const end = to < d ? to : d;
+  if (from > end) return '';
+  const p = L.performance(db, from, end, d);
+  const span = L.diff(from, end) + 1;
+  const before = L.performance(db, L.add(from, -span), L.add(from, -1), L.add(from, -1));
+  const delta = p.score == null || before.score == null ? '' : change(p.score, before.score, n => fa(n) + ' امتیاز');
+  const dropped = p.score != null && before.score != null && p.score < before.score;
+  const suggestions = [];
+  if (dropped) suggestions.push(`امتیاز عملکرد نسبت به دورهٔ قبل ${fa(before.score - p.score)} واحد کاهش داشته است؛ برنامه و موانع اجرایی را مرور کن.`);
+  if (p.coverage != null && p.coverage < 80) suggestions.push('وضعیت فعالیت‌ها را منظم‌تر ثبت کن؛ بخشی از برنامه هنوز بدون نتیجهٔ ثبت‌شده است.');
+  if (p.completion != null && p.completion < 60) suggestions.push('حجم برنامه را بازبینی کن و برای چند روز آینده تعداد کارهای اولویت‌دار را کمتر کن.');
+  if (!p.totalMinutes) suggestions.push('برای فعالیت‌های مهم، زمان صرف‌شده را ثبت کن تا در گزارش‌ها تصویر دقیق‌تری از توزیع زمان داشته باشی.');
+  if (p.overdueTasks) suggestions.push(`${fa(p.overdueTasks)} کار باز با موعد گذشته یا امروز داری؛ ابتدا موعد و اولویت آن‌ها را تعیین تکلیف کن.`);
+  if (p.overdueGoals.length) suggestions.push(`${fa(p.overdueGoals.length)} هدف از موعدش گذشته؛ مهلت یا برنامهٔ اجرایی آن را بازبینی کن.`);
+  if (p.weakest && p.weakest.score < 60) suggestions.push(`حوزهٔ «${esc(p.weakest.name)}» پایین‌ترین امتیاز را دارد؛ یک اقدام کوچک و قابل‌اندازه‌گیری برای آن تعریف کن.`);
+  if (!suggestions.length) suggestions.push('روند ثبت و انجام کارها متعادل است؛ برنامه را با همین حجم ادامه بده و هدف‌ها را هفتگی مرور کن.');
+  const areaRows = p.areas.slice().sort((x,y)=>(x.score??101)-(y.score??101)).map(x =>
+    `<div class="perf"><div class="between"><b>${esc(x.name)}</b><b>${pctText(x.score)}</b></div>${bar(x.score || 0)}<small>انجام ${fa(x.done)} از ${fa(x.due)} · ثبت وضعیت ${pctText(x.coverage)} · زمان ${hm(x.minutes)}</small></div>`).join('');
+  const goalRows = p.goals.slice().sort((x,y)=>x.progress-y.progress).slice(0,8).map(g =>
+    `<div class="perf"><div class="between"><span>${esc(g.name)}</span><b>${fa(g.progress)}٪</b></div>${bar(g.progress)}${g.target ? `<small>موعد: ${dLabel(g.target)}</small>` : ''}</div>`).join('');
+  return `<section class="card"><h2>تحلیل عملکرد شخصی</h2>
+<div class="summary"><span><b class="huge">${pctText(p.score)}</b> امتیاز عملکرد</span><span><b>${pctText(p.coverage)}</b> نظم ثبت</span><span><b>${pctText(p.completion)}</b> نرخ انجام</span><span><b>${hm(p.totalMinutes)}</b> زمان ثبت‌شده</span></div>
+<small>امتیاز = ۷۰٪ نرخ انجام + ۳۰٪ پوشش ثبت وضعیت. «ثبت‌نشده» انجام‌شده محسوب نمی‌شود.${delta ? ` مقایسه با دورهٔ قبل: <b>${delta}</b>.` : ''}</small>
+${areaRows ? `<h3>عملکرد حوزه‌ها</h3>${areaRows}` : '<p class="muted">برای محاسبهٔ عملکرد، ابتدا فعالیت یا کار ثبت کن.</p>'}
+${goalRows ? `<h3>پیشرفت هدف‌ها</h3>${goalRows}` : ''}
+<h3>پیشنهادهای بهبود</h3><ul>${suggestions.map(x=>`<li>${x}</li>`).join('')}</ul>
+</section>`;
+}
+
 views.reports = () => {
   const d = today(), [from, to] = range(), filter = { areaId: ui.rArea, type: ui.rType };
   const c = count(from, to, d, filter), s = c.s;
@@ -437,7 +468,7 @@ ${active ? `<small class="center">${fa(active)} فیلتر فعال</small>` : '
 ${ui.showFilters ? chips('range', [['year', 'گزارش سال'], ['custom', 'بازهٔ دلخواه']], ui.range) : ''}
 <div class="grid2"${ui.showFilters ? '' : ' hidden'}>${field('حوزه', `<select data-change="rArea">${areaOpts(ui.rArea, 'همه')}</select>`)}
 ${field('نوع برنامه', `<select data-change="rType">${opts([['', 'همه'], ['daily', 'هر روز'], ['days', 'روزهای مشخص'], ['weekly', 'چندبار در هفته']], ui.rType)}</select>`)}</div>
-${summary}${foundCard}${rest}`;
+${summary}${performanceCard(from, to, d)}${foundCard}${rest}`;
 };
 
 const dayNote = (x, d) => { const w = L.dayWork(db, x, d); return w.total ? `<small>${fa(w.done)} از ${fa(w.total)} انجام شد</small>` : ''; };
@@ -506,6 +537,7 @@ sheets.act = ({ id }) => {
   return `<h2>${a ? 'ویرایش فعالیت' : 'فعالیت جدید'}</h2>${a ? '' : '<button class="link" data-act="addTask">فقط یک بار است؟ «کار» ‹</button>'}<form data-form="act">
 ${field('عنوان', `<input name="name" required maxlength="100" value="${esc(a && a.name)}">`)}
 ${field('حوزه', `<select name="areaId">${areaOpts(a ? a.areaId : ui.area)}</select>`)}
+${field('هدف مرتبط', `<select name="goalId">${opts([['', 'بدون هدف'], ...db.goals.filter(g => !g.archived || (a && g.id === a.goalId)).map(g => [g.id, g.name])], a ? a.goalId : '')}</select>`)}
 <div class="field"><span>برنامه</span><div class="week seg">${[['daily', 'هر روز'], ['days', 'روزهای مشخص'], ['weekly', 'چند بار در هفته']].map(([v, n]) => `<label><input type="radio" name="type" value="${v}" data-change="actType"${s.type === v ? ' checked' : ''}><span>${n}</span></label>`).join('')}</div></div>
 <div class="week" data-show="days"${s.type === 'days' ? '' : ' hidden'}>${DAYS.map((n, i) => `<label><input type="checkbox" name="day" value="${i}"${s.days.includes(i) ? ' checked' : ''}><span aria-label="${n}">${SHORT[i]}</span></label>`).join('')}</div>
 <div data-show="weekly"${s.type === 'weekly' ? '' : ' hidden'}>${field('چند بار در هفته', numInput('n', s.type === 'weekly' ? s.n : 3))}</div>
@@ -535,15 +567,16 @@ sheets.goal = ({ id, parentId }) => {
   const g = id && by(db.goals, id), banned = g ? L.subtree(db, g.id) : [];
   const parent = g ? g.parentId : parentId;
   const kids = g ? L.children(db, g.id).length : 0;
+  const linked = g ? db.tasks.filter(t => t.goalId === g.id).length + db.activities.filter(x => x.goalId === g.id && !x.archivedOn).length : 0;
   return `<h2>${g ? 'ویرایش هدف' : 'هدف جدید'}</h2><form data-form="goal">
 ${field('عنوان', `<input name="name" required maxlength="200" value="${esc(g && g.name)}">`)}
 ${field('زیرمجموعهٔ', `<select name="parentId">${opts([['', 'هدف اصلی است'], ...db.goals.filter(x => !x.archived && !banned.includes(x.id)).map(x => [x.id, x.name])], parent)}</select>`)}
 ${field('حوزه', `<select name="areaId">${areaOpts(g ? g.areaId : (by(db.goals, parentId) || {}).areaId || ui.area)}</select>`)}
 ${field('وزن (خالی یعنی برابر با بقیه، معادل ۱)', numInput('weight', g && g.weight || '', true))}
-${kids ? `<p class="muted">پیشرفت این هدف از ${fa(kids)} زیرهدف حساب می‌شود: ${fa(L.percent(db, g))}٪</p>` : field('پیشرفت دستی (۰ تا ۱۰۰)', numInput('manual', g ? g.manual : 0))}
+${kids ? `<p class="muted">پیشرفت این هدف از ${fa(kids)} زیرهدف حساب می‌شود: ${fa(L.percent(db, g))}٪</p>` : linked ? `<p class="muted">پیشرفت خودکار از ${fa(linked)} مورد اجرایی متصل محاسبه می‌شود: ${fa(L.percent(db, g))}٪</p>` : field('پیشرفت دستی (۰ تا ۱۰۰)', numInput('manual', g ? g.manual : 0))}
 ${field('تاریخ هدف (اختیاری)', jdate('target', g && g.target, true))}
 <button class="btn primary wide">ذخیره</button></form>
-${g ? `<h2>کارهای این هدف و زیرهدف‌ها</h2>${sortTasks(db.tasks.filter(t => banned.includes(t.goalId))).sort((x, y) => !!x.doneAt - !!y.doneAt).map(taskRow).join('') || emptyMsg('کاری وصل نیست.')}<button class="btn wide" data-act="addTask" data-goal="${g.id}">+ کار برای این هدف</button>` : ''}
+${g ? `<h2>موارد اجرایی مرتبط</h2>${db.activities.filter(x => banned.includes(x.goalId)).map(x => `<button class="plain block between" data-act="editAct" data-id="${x.id}"><span>${esc(x.name)}</span><small>فعالیت تکرارشونده ‹</small></button>`).join('')}${sortTasks(db.tasks.filter(t => banned.includes(t.goalId))).sort((x, y) => !!x.doneAt - !!y.doneAt).map(taskRow).join('') || emptyMsg('کار یک‌باره‌ای وصل نیست.')}<button class="btn wide" data-act="addTask" data-goal="${g.id}">+ کار برای این هدف</button>` : ''}
 ${g ? '<div class="grid2"><button class="btn" data-act="subGoal">+ زیرهدف</button><button class="btn" data-act="archiveGoal">بایگانی</button></div>' : ''}`;
 };
 sheets.areas = () => {
@@ -591,7 +624,7 @@ const done = () => { close(); commit(); };
 function exportCSV() {
   const rows = [['نوع', 'شناسه', 'عنوان', 'حوزه', 'تاریخ', 'وضعیت', 'دقیقه', 'مهلت', 'درصد', 'شناسهٔ والد']];
   for (const a of db.activities) {
-    rows.push(['فعالیت', a.id, a.name, areaName(a.areaId), a.start, '', '', a.end || '', '', '']);
+    rows.push(['فعالیت', a.id, a.name, areaName(a.areaId), a.start, '', '', a.end || '', '', a.goalId || '']);
     for (const [key, log] of Object.entries(db.logs)) if (key.startsWith(a.id + '|')) {
       const date = key.slice(a.id.length + 1);
       rows.push(['سابقه', a.id, a.name, areaName(a.areaId), date, log.status || 'ثبت‌نشده', log.minutes || 0, '', '', '']);
@@ -599,6 +632,10 @@ function exportCSV() {
   }
   for (const t of db.tasks) rows.push(['کار', t.id, t.title, areaName(t.areaId), t.date, t.doneAt ? 'انجام شد' : 'باز', t.minutes || 0, t.time, '', t.goalId || '']);
   for (const g of db.goals) rows.push(['هدف', g.id, g.name, areaName(g.areaId), '', g.archived ? 'بایگانی' : 'فعال', '', g.target || '', L.percent(db, g), g.parentId || '']);
+  const dates = db.activities.map(x=>x.start).concat(db.tasks.map(x=>x.date));
+  const report = L.performance(db, dates.length ? dates.reduce((m,x)=>x < m ? x : m, dates[0]) : today(), today(), today());
+  rows.push(['تحلیل عملکرد', '', 'امتیاز کلی', '', '', report.score == null ? '' : report.score, report.totalMinutes, '', report.coverage == null ? '' : report.coverage, '']);
+  for (const area of report.areas) rows.push(['عملکرد حوزه', area.id, area.name, area.name, '', area.score == null ? '' : area.score, area.minutes, '', area.coverage == null ? '' : area.coverage, '']);
   const csv = '\uFEFF' + rows.map(row => row.map(v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"').join(',')).join('\r\n');
   const file = new Blob([csv], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(file), a = document.createElement('a');
@@ -816,8 +853,8 @@ const forms = {
     if (type === 'days' && !days.length) return toast('حداقل یک روز را انتخاب کن.');
     if (end && end < start) return toast('تاریخ پایان قبل از شروع است.');
     const next = { type, days, n };
-    if (old) { if (start !== old.start) L.setStart(old, start); L.changeSchedule(old, next, today());Object.assign(old, { name, areaId: f.areaId.value || null, end }); }
-    else db.activities.push({ id: uid(), name, areaId: f.areaId.value || null, start, end, archivedOn: null, pauses: [], schedules: [Object.assign({ from: start }, next)] });
+    if (old) { if (start !== old.start) L.setStart(old, start); L.changeSchedule(old, next, today());Object.assign(old, { name, areaId: f.areaId.value || null, goalId: f.goalId.value || null, end }); }
+    else db.activities.push({ id: uid(), name, areaId: f.areaId.value || null, goalId: f.goalId.value || null, start, end, archivedOn: null, pauses: [], schedules: [Object.assign({ from: start }, next)] });
     done();
   },
   sleep: f => {

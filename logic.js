@@ -99,7 +99,7 @@ function weekProgress(db, a, date) {
 /* شاخص‌ها در بازهٔ [from,to]. نرخ تکمیل = انجام‌شده از کل موارد. ثبت‌نشده جدا می‌ماند و «انجام نشد» ثبت نمی‌شود. */
 function stats(db, from, to, today, filter = {}) {
   const r = { done: 0, partial: 0, missed: 0, due: 0, unrecorded: 0, minutes: 0, byActivity: [], items: [] };
-  const acts = db.activities.filter(a => !filter.areaId || a.areaId === filter.areaId);
+  const acts = db.activities.filter(a => (!filter.areaId || a.areaId === filter.areaId) && (!filter.activityId || a.id === filter.activityId));
   for (const a of acts) {
     let minutes = 0;
     const weeks = new Set();
@@ -191,6 +191,35 @@ function dayWork(db, date, today, filter = {}) {
   return { activities, tasks, actsDone, tasksDone, done: actsDone + tasksDone, total: activities.length + tasks.length };
 }
 
+
+/* تحلیل عملکرد شخصی در بازه؛ ثبت‌نشده‌ها هرگز انجام‌شده فرض نمی‌شوند. */
+function performance(db, from, to, today) {
+  const areas = db.areas.filter(a => !a.archived).map(area => {
+    const s = stats(db, from, to, today, { areaId: area.id });
+    const tasks = db.tasks.filter(t => t.areaId === area.id && t.date >= from && t.date <= to && t.date <= today);
+    const taskDone = tasks.filter(t => !!t.doneAt).length;
+    const total = s.due + tasks.length, done = s.done + taskDone, recorded = s.recorded + tasks.length;
+    const coverage = total ? Math.round(recorded * 100 / total) : null;
+    const completion = total ? Math.round(done * 100 / total) : null;
+    const score = total ? Math.round(completion * .7 + coverage * .3) : null;
+    return { id: area.id, name: area.name, due: total, done, recorded, minutes: s.minutes + tasks.reduce((n,t)=>n+(t.minutes||0),0), coverage, completion, score };
+  }).filter(a => a.due || a.minutes);
+  const allStats = stats(db, from, to, today);
+  const allTasks = db.tasks.filter(t => t.date >= from && t.date <= to && t.date <= today);
+  const totalDue = allStats.due + allTasks.length;
+  const totalDone = allStats.done + allTasks.filter(t => !!t.doneAt).length;
+  const totalRecorded = allStats.recorded + allTasks.length;
+  const totalMinutes = allStats.minutes + allTasks.reduce((n,t)=>n+(t.minutes||0),0);
+  const coverage = totalDue ? Math.round(totalRecorded*100/totalDue) : null;
+  const completion = totalDue ? Math.round(totalDone*100/totalDue) : null;
+  const score = totalDue ? Math.round(completion*.7 + coverage*.3) : null;
+  const goals = db.goals.filter(g => !g.archived).map(g => ({id:g.id,name:g.name,areaId:g.areaId,target:g.target,progress:percent(db,g)}));
+  const overdueGoals = goals.filter(g => g.target && g.target < today && g.progress < 100);
+  const overdueTasks = db.tasks.filter(t => !t.doneAt && (t.date < today || t.date === today));
+  const weakest = areas.filter(a => a.due).slice().sort((a,b)=>(a.score??101)-(b.score??101))[0] || null;
+  return { areas, totalDue, totalDone, totalRecorded, totalMinutes, coverage, completion, score, goals, overdueGoals, overdueTasks: overdueTasks.length, weakest };
+}
+
 /* ---------- خواب ----------
    رکورد هر روز: ساعت خوابیدنِ شب قبل و ساعت بیدار شدنِ صبح همان روز */
 const mins = t => +t.slice(0, 2) * 60 + +t.slice(3);
@@ -212,10 +241,21 @@ function sleepStats(db, from, to) {
 const children = (db, id) => db.goals.filter(g => g.parentId === id && !g.archived);
 function progress(db, g) {
   const c = children(db, g.id);
-  if (!c.length) return g.manual;
+  if (!c.length) {
+    const linkedTasks = db.tasks.filter(t => t.goalId === g.id);
+    const linkedActs = db.activities.filter(a => a.goalId === g.id && !a.archivedOn);
+    let due = linkedTasks.length, done = linkedTasks.filter(t => !!t.doneAt).length;
+    const today = localISO();
+    for (const a of linkedActs) {
+      if (a.start > today) continue;
+      const s = stats(db, a.start, today, today, { activityId: a.id });
+      due += s.due; done += s.done;
+    }
+    return due ? done * 100 / due : g.manual;
+  }
   let sum = 0, w = 0;
   for (const x of c) { const k = x.weight || 1; sum += k * progress(db, x); w += k; }
-  return sum / w;
+  return w ? sum / w : g.manual;
 }
 /* درصد گردشده؛ ۱۰۰ فقط وقتی همه‌چیز واقعاً کامل است */
 const percent = (db, g) => { const p = progress(db, g); return p >= 100 ? 100 : Math.min(99, Math.round(p)); };
@@ -253,7 +293,7 @@ function clean(d) {
     schemaVersion: SCHEMA,
     areas: list(d.areas, 'حوزه‌ها').map(a => ({ id: id(a.id, 'حوزه'), name: str(a.name, 'نام حوزه'), notes: str(a.notes || '', 'یادداشت'), archived: !!a.archived })),
     activities: list(d.activities, 'فعالیت‌ها').map(a => ({
-      id: id(a.id, 'فعالیت'), name: str(a.name, 'نام فعالیت'), areaId: optId(a.areaId), start: date(a.start, 'شروع'), end: optDate(a.end), archivedOn: optDate(a.archivedOn),
+      id: id(a.id, 'فعالیت'), name: str(a.name, 'نام فعالیت'), areaId: optId(a.areaId), goalId: optId(a.goalId), start: date(a.start, 'شروع'), end: optDate(a.end), archivedOn: optDate(a.archivedOn),
       pauses: list(a.pauses, 'توقف').map(p => ({ from: date(p.from, 'توقف'), to: optDate(p.to) })),
       schedules: (need(list(a.schedules, 'برنامه').length, 'برنامه'), a.schedules.map(s => {
         need(['daily', 'days', 'weekly'].includes(s.type), 'نوع برنامه');
@@ -297,6 +337,7 @@ function clean(d) {
   unique(out.tasks, 'وظایف');
   for (const a of out.activities) {
     need(!a.areaId || areaIds.has(a.areaId), 'حوزهٔ فعالیت');
+    need(!a.goalId || goalIds.has(a.goalId), 'هدف فعالیت');
     for (let i = 1; i < a.schedules.length; i++) need(a.schedules[i - 1].from < a.schedules[i].from, 'ترتیب برنامهٔ فعالیت');
     for (const p of a.pauses) need(!p.to || p.to >= p.from, 'بازهٔ توقف');
   }
@@ -323,6 +364,6 @@ function readBackup(text) {
 }
 
 const L = { SCHEMA, add, diff, localISO, dow, weekStart, jal, fromJal, monthStart, nextMonth, prevMonth, sched, isLive, isPaused, isScheduled,
-  changeSchedule, dayWork, streak, sleepMins, setSleep, sleepStats, setStart, toNumber, getLog, setLog, weekProgress, stats, children, progress, percent, subtree, isOverdue, empty, clean, makeBackup, readBackup };
+  changeSchedule, dayWork, streak, sleepMins, setSleep, sleepStats, setStart, toNumber, getLog, setLog, weekProgress, stats, performance, children, progress, percent, subtree, isOverdue, empty, clean, makeBackup, readBackup };
 if (typeof module !== 'undefined') module.exports = L; else root.L = L;
 })(this);

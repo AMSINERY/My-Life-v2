@@ -33,3 +33,24 @@ for (const date of ['2024-03-20', '2024-03-21', '2025-03-20', '2025-03-21', '202
   assert.equal(L.fromJal(j.y, j.m, j.d), date);
 }
 console.log('All MY LIFE logic tests passed.');
+
+// Goal progress follows linked one-off tasks and recurring activities.
+const goalDb = L.empty();
+goalDb.areas.push({ id: 'work', name: 'کار', notes: '', archived: false });
+goalDb.goals.push({ id: 'g1', parentId: null, areaId: 'work', name: 'هدف تست', weight: null, manual: 20, target: null, archived: false });
+goalDb.tasks.push({ id: 't1', title: 'کار هدف', priority: 'medium', date: '2026-12-20', time: '23:59', areaId: 'work', goalId: 'g1', doneAt: '2026-12-20', once: true, minutes: 30 });
+assert.equal(L.percent(goalDb, goalDb.goals[0]), 100);
+goalDb.activities.push({ id: 'a2', name: 'فعالیت هدف', areaId: 'work', goalId: 'g1', start: '2026-12-20', end: null, archivedOn: null, pauses: [], schedules: [{ from: '2026-12-20', type: 'daily', days: [], n: 1 }] });
+L.setLog(goalDb, 'a2', '2026-12-20', { status: 'done' });
+assert.equal(L.stats(goalDb, '2026-12-20', '2026-12-20', '2026-12-20', { activityId: 'a2' }).due, 1);
+const perf = L.performance(goalDb, '2026-12-20', '2026-12-20', '2026-12-20');
+assert.equal(perf.totalDue, 2);
+assert.equal(perf.totalDone, 2);
+assert.equal(perf.score, 100);
+console.log('Performance and goal-link tests passed.');
+
+// Older backups without activity.goalId remain compatible.
+const legacy = L.empty();
+legacy.activities.push({ id:'old1', name:'فعالیت قدیمی', areaId:null, start:'2026-01-01', end:null, archivedOn:null, pauses:[], schedules:[{from:'2026-01-01',type:'daily',days:[],n:1}] });
+assert.equal(L.readBackup(L.makeBackup(legacy)).data.activities[0].goalId, null);
+console.log('Legacy backup compatibility test passed.');
